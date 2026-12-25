@@ -1,0 +1,91 @@
+name: fraud-stream-hw1
+x-app: &app
+  build: .
+  restart: on-failure
+  init: true
+x-db: &db
+  DATABASE_URL: postgresql://fraud:demo@postgres:5432/fraud
+services:
+  broker-storage:
+    image: postgres:16-alpine
+    user: "0:0"
+    entrypoint: ["chown", "1000:1000", "/data"]
+    volumes:
+      - broker:/data
+  kafka:
+    depends_on:
+      broker-storage: {condition: service_completed_successfully}
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_HEAP_OPTS: -Xms128m -Xmx384m
+      KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    volumes:
+      - broker:/tmp/kraft-combined-logs
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list >/dev/null"]
+      interval: 20s
+      timeout: 15s
+      retries: 10
+      start_period: 10s
+  topics:
+    image: apache/kafka:3.9.1
+    depends_on:
+      kafka: {condition: service_healthy}
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        for topic in transactions scores; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$topic" --partitions 1 --replication-factor 1
+        done
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: fraud
+      POSTGRES_PASSWORD: demo
+      POSTGRES_DB: fraud
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/01-scores.sql:/docker-entrypoint-initdb.d/01-scores.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U fraud -d fraud"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+  detector:
+    <<: *app
+    command: python -m app.detector
+    depends_on:
+      topics: {condition: service_completed_successfully}
+  writer:
+    <<: *app
+    command: python -m app.writer
+    environment: *db
+    depends_on: &ready
+      postgres: {condition: service_healthy}
+      topics: {condition: service_completed_successfully}
+  ui:
+    <<: *app
+    command: gunicorn -b 0.0.0.0:8000 --threads 4 --timeout 60 app.web:app
+    environment: *db
+    depends_on: *ready
+    ports:
+      - "127.0.0.1:${UI_PORT:-8501}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+volumes:
+  pgdata:
+  broker:

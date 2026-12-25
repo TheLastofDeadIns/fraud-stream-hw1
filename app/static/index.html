@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Контур · Скоринг транзакций</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#19253e;font:15px/1.5 system-ui,sans-serif}
+main,nav{width:min(1120px,93%);margin:auto}header{background:#15213b;color:white}nav,.row,.tools{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+nav{height:68px}b{font-size:20px;letter-spacing:-.7px}b:before{content:'◈';color:#72e6c6;margin-right:10px;font-size:25px}nav span{color:#c3d1ea;font:13px monospace}
+h1{font-size:clamp(25px,4vw,36px);letter-spacing:-1.3px;margin:32px 0 18px}h2{font-size:19px;margin:0;letter-spacing:-.4px}
+section,article{background:white;border:1px solid #dfe4ee;border-radius:16px;padding:24px;margin-bottom:18px}
+p,small,footer{margin:4px 0;color:#586882;font-size:14px}button,label{font:600 14px system-ui;cursor:pointer;border:none;background:#2558cd;color:white;border-radius:9px;padding:13px 17px}
+label,button.alt{background:#eaf0ff;color:#234fb3}button:hover,label:hover{filter:brightness(.94)}button:disabled{opacity:.55}
+.tools{justify-content:flex-start;margin-top:18px}#msg{font-size:14px;color:#234fb3}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}strong{font-size:30px;display:block;font-variant-numeric:tabular-nums}article:nth-child(2) strong{color:#bd4630}
+.panels{display:grid;grid-template-columns:1fr 1.2fr;gap:16px}section{min-width:0}#chart{display:flex;gap:5px;height:228px;margin:34px 0 6px;border-bottom:1px solid #c8d1e0;background:repeating-linear-gradient(to top,#eff2f7 0 1px,transparent 1px 25%)}
+.bin{flex:1;align-self:end;text-align:center;background:#3a67cf;position:relative;border-radius:5px 5px 0 0}.bin:nth-child(n+6){background:#e97656}
+.bin span,.bin i{position:absolute;left:0;right:0;font:12px system-ui;top:-21px}.bin i{top:calc(100% + 6px);left:-10px;right:auto;color:#53617a}
+#chart:after{content:"1";align-self:end;width:0;transform:translate(-3px,24px);font-size:12px}#legend{margin-top:42px}
+.scroll{overflow:auto}table{width:100%;text-align:left;border-collapse:collapse;white-space:nowrap;margin-top:15px;font-size:13px;font-variant-numeric:tabular-nums}
+td,th{padding:10px 6px;border-bottom:1px solid #edf0f6}th{font-weight:500;color:#56647b}td:first-child{max-width:180px;overflow:hidden;text-overflow:ellipsis;font-family:monospace}td:last-child{color:#b43a23;font-weight:600}footer{margin-bottom:28px}
+@media(max-width:850px){.panels{display:block}.grid{gap:6px}section,article{padding:15px}article{padding:10px}strong{font-size:21px}small{font-size:12px}nav span{font-size:11px}}
+</style>
+<header><nav><b>Контур</b><span>Kafka / CatBoost CPU / PostgreSQL</span></nav></header>
+<main>
+<h1>Скоринг транзакций</h1>
+<section><h2>Поток операций</h2><p>Запустите пример или выберите test.csv. Из файла будут отправлены первые 500 строк.</p>
+<div class="tools"><button id="demo">Отправить 120 примеров</button><button class="alt" id="upload">Выбрать CSV</button><input id="file" type="file" accept=".csv" hidden><span id="msg" role="status"></span></div></section>
+<div class="row" style="margin:28px 0 16px"><div><h2>Результаты скоринга</h2><p id="status">Загрузка…</p></div><button id="refresh">Посмотреть результаты</button></div>
+<div class="grid"><article><small>Транзакций</small><strong id="total">—</strong></article><article><small>С флагом фрода</small><strong id="flagged">—</strong></article><article><small>Доля с флагом</small><strong id="share">—</strong></article></div>
+<div class="panels">
+<section><h2>Распределение скоров</h2><p id="sample"></p><div id="chart"></div><p id="legend">По горизонтали — скор, над столбцами — число операций. Порог фрода строго выше 0,5.</p></section>
+<section><h2>Подозрительные операции</h2><p>Последние 10 записей с fraud_flag = 1</p><div class="scroll"><table><thead><tr><th>ID транзакции</th><th>Запись в БД · UTC</th><th>Скор</th></tr></thead><tbody id="rows"></tbody></table></div><p id="empty"></p></section>
+</div><footer>Флаг отражает прогноз модели. Для подтверждения мошенничества нужна проверка.</footer></main>
+<script>
+const $=id=>document.getElementById(id);
+async function update(){
+ try{
+  const response=await fetch('/api/results',{cache:'no-store'});
+  if(!response.ok)throw Error();
+  const d=await response.json();
+  for(const key of ['total','flagged'])$(key).textContent=d[key].toLocaleString('ru');
+  $('share').textContent=d.total?(d.flagged/d.total).toLocaleString('ru',{style:'percent',maximumFractionDigits:2}):'—';
+  $('sample').textContent='Последние операции · '+Math.min(d.total,100)+' из 100';
+  $('chart').replaceChildren();
+  d.bins.forEach((v,i)=>{
+    const col=document.createElement('div');col.className='bin';
+    col.style.height=v*95/Math.max(1,...d.bins)+'%';
+    const value=document.createElement('span'),tick=document.createElement('i');
+    value.textContent=v;tick.textContent=(i/10).toLocaleString('ru');
+    col.title='['+i/10+'; '+(i+1)/10+(i===9?']':')')+' · '+v;
+    col.append(value,tick);$('chart').append(col);
+  });
+  $('rows').replaceChildren();
+  for(const [id,p,time] of d.rows){
+    const row=$('rows').insertRow();
+    for(const text of [id,time,p.toFixed(5)]){const c=row.insertCell();c.textContent=text;c.title=text}
+  }
+  $('empty').textContent=d.rows.length?'':'Операций с флагом пока нет';
+  $('status').textContent='PostgreSQL · обновлено в '+new Date().toLocaleTimeString('ru');
+ }catch{$('status').textContent='Не удалось прочитать данные. Проверьте подключение к PostgreSQL.'}
+}
+async function send(file){
+ const form=new FormData();if(file)form.append('file',file);
+ $('demo').disabled=$('upload').disabled=true;$('msg').textContent='Отправка…';
+ try{
+  const r=await fetch(file?'/api/send':'/api/send?demo=1',{method:'POST',body:form});
+  if(r.status===413)throw Error('Размер файла превышает 256 МБ');
+  const data=await r.json();if(!r.ok)throw Error(data.error);
+  $('msg').textContent='Отправлено в Kafka: '+data.sent+'. Обработка асинхронная.';
+  for(const delay of [600,2000,5000,10000,20000])setTimeout(update,delay);
+ }catch(e){$('msg').textContent=e.message||'Ошибка отправки'}
+ finally{$('demo').disabled=$('upload').disabled=false;$('file').value=''}
+}
+$('upload').onclick=()=>$('file').click();$('file').onchange=()=>{if($('file').files.length)send($('file').files[0])};
+$('demo').onclick=()=>send();$('refresh').onclick=update;update();
+</script></html>
